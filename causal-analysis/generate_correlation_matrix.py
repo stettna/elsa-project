@@ -77,7 +77,7 @@ def build_analysis_dataframe(df: pd.DataFrame) -> pd.DataFrame:
         work = pd.get_dummies(
             work,
             columns=categorical_columns,
-            drop_first=True,
+            drop_first=False,
             dtype="int64",
         )
 

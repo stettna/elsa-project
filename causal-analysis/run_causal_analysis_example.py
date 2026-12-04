@@ -80,7 +80,7 @@ def build_analysis_dataframe(df: pd.DataFrame) -> pd.DataFrame:
         work = pd.get_dummies(
             work,
             columns=categorical_columns,
-            drop_first=True,
+            drop_first=False,
             dtype="int64",
         )
 
@@ -208,8 +208,9 @@ def get_dag_b_dot(model_cols, instance_cols):
 # 3. Main Execution Pipeline
 # ==============================================================================
 if __name__ == "__main__":
-    df_encoded = build_analysis_dataframe(pd.read_csv("../results/per_instance_results.csv"))
+    df_encoded = build_analysis_dataframe(pd.read_csv("../results/averaged_instance_results.csv"))
     df_dowhy, model_cols, instance_cols = prepare_dowhy_dataframe(df_encoded)
+    df_encoded.to_csv("../results/per_instance_results_encoded.csv", index=False)
 
     # Reconstruct binary evolution flags if needed for DAG B mediation
     if not {"task_evolution", "reflection_evolution", "tool_evolution"}.issubset(df_dowhy.columns):

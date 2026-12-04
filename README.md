@@ -52,4 +52,6 @@ This project spans multiple different existing repo including mini-swe-agent, li
 
 - [SWE-bench Documentation](https://www.swebench.com/SWE-bench/) - This link is for the SWE-bench site which contains documentation for SWE-bench as well as leaderboard stats.
 
-- [SWE-bench](https://github.com/SWE-bench/SWE-bench) - This is the link to the SWE-bench repo which contains the testing harness to evaluate the predictions made by the agent. 
+- [SWE-bench](https://github.com/SWE-bench/SWE-bench) - This is the link to the SWE-bench repo which contains the testing harness to evaluate the predictions made by the agent.
+
+- [DoWhy](https://www.pywhy.org/dowhy/v0.12/user_guide/causal_tasks/quantify_causal_influence/mediation_analysis.html) - Documentation for DoWhy framework.
