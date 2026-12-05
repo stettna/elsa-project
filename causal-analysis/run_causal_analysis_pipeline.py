@@ -31,26 +31,9 @@ import sys
 import numpy as np
 import pandas as pd
 from dowhy import CausalModel
+from dowhy.causal_estimators.linear_regression_estimator import LinearRegressionEstimator
 import networkx as nx
 
-# Compatibility shim for DoWhy on Pandas >= 3.0 (restores positional fallback on Series[int])
-_orig_series_getitem = pd.Series.__getitem__
-
-def _compat_series_getitem(self, key):
-    try:
-        return _orig_series_getitem(self, key)
-    except KeyError:
-        if isinstance(key, (int, np.integer)) and not isinstance(self.index, pd.RangeIndex):
-            return self.iloc[key]
-        raise
-
-pd.Series.__getitem__ = _compat_series_getitem
-
-# Compatibility shim for DoWhy on NetworkX >= 3.3
-if not hasattr(nx.algorithms, "d_separated"):
-    from networkx.algorithms.d_separation import is_d_separator
-    nx.algorithms.d_separated = is_d_separator
-warnings.filterwarnings("ignore")   
 
 TREATMENTS = [
     "reflection_only",
@@ -74,14 +57,19 @@ SECONDARY_MEDIATORS = [
     "total_tokens",
 ]
 
+COVARIATES = [
+    "model",
+    "difficulty"
+]
+
 MEDIATORS = PRIMARY_MEDIATORS + SECONDARY_MEDIATORS
 REFERENCE_TREATMENT = "no_evo"
 
 OUTCOME = "resolved"
 
-
+'''
 # ==============================================================================
-# 1. Load & Preprocess Data
+# 1. Load & Preprocess Data (This is no longer used, but kept for reference)
 # ==============================================================================
 IDENTIFIER_COLUMNS = {"instance"}
 
@@ -137,10 +125,12 @@ def build_analysis_dataframe(df: pd.DataFrame) -> pd.DataFrame:
         work = work.drop(columns=constant_columns)
 
     return work
+'''
 
 
 def dag_a_dot() -> str:
     """Exact DAG A edge list from generate_dags.py."""
+    #Use configuration_binary as the treatment variable for DAG A, which is a binary representation of the configuration since we are doing pair wise comparisons.
     edges = [
         ("configuration_binary", "resolved"),
         ("model", "resolved"),
@@ -150,54 +140,10 @@ def dag_a_dot() -> str:
         f'  "{u}" -> "{v}";' for u, v in edges
     ) + "\n}"
 
-
-# def dag_b_dot() -> str:
-#     """Exact DAG B edge list from generate_dags.py."""
-#     edges = [
-#         # Treatment -> primary mediators
-#         ("configuration_binary", "n_task_description_edits"),
-#         ("configuration_binary", "n_reflection_prompt_edits"),
-#         ("configuration_binary", "n_tools_created"),
-
-#         # Primary -> secondary mediators
-#         ("n_task_description_edits", "api_calls"),
-#         ("n_reflection_prompt_edits", "api_calls"),
-#         ("n_tools_created", "n_custom_tool_uses"),
-#         ("n_tools_created", "api_calls"),
-#         ("n_custom_tool_uses", "api_calls"),
-
-#         # Secondary mediators -> trajectory and outcome
-#         ("api_calls", "total_tokens"),
-#         ("api_calls", "resolved"),
-#         ("total_tokens", "resolved"),
-#         ("n_custom_tool_uses", "resolved"),
-#         ("n_task_description_edits", "resolved"),
-#         ("n_reflection_prompt_edits", "resolved"),
-
-#         # Direct treatment -> outcome
-#         ("configuration_binary", "resolved"),
-
-#         # Pre-treatment covariates -> mediators and outcome
-#         ("model", "resolved"),
-#         ("model", "api_calls"),
-#         ("model", "n_tools_created"),
-#         ("model", "n_task_description_edits"),
-#         ("model", "n_reflection_prompt_edits"),
-#         ("difficulty", "resolved"),
-#         ("difficulty", "api_calls"),
-#         ("difficulty", "n_task_description_edits"),
-#         ("difficulty", "n_reflection_prompt_edits"),
-#         ("difficulty", "n_tools_created"),
-#     ]
-#     return "digraph {\n" + "\n".join(
-#         f'  "{u}" -> "{v}";' for u, v in edges
-#     ) + "\n}"
-
-
-#This function runs the causal analysis for DAG A, estimating the Average Treatment Effect (ATE) for each treatment in the dataset.
-#For this analysis, we compare each configuration against a reference treatment, creating a pair-wise comparison.
-#We use the DoWhy library to identify and estimate the causal effect.  
-#It saves the results to a CSV file and returns a DataFrame containing the estimates and related information.
+'''This function runs the causal analysis for DAG A, estimating the Average Treatment Effect (ATE) for each treatment in the dataset.
+For this analysis, we compare each configuration against a reference treatment, creating a pair-wise comparison.
+We use the DoWhy library to identify and estimate the causal effect.  
+It saves the results to a CSV file and returns a DataFrame containing the estimates and related information.'''
 def run_dag_a_ate(df: pd.DataFrame, outdir: Path) -> pd.DataFrame:
     """Separate ATEs for each treatment using the unmodified DAG A."""
     graph = dag_a_dot()
@@ -269,7 +215,369 @@ def run_dag_a_ate(df: pd.DataFrame, outdir: Path) -> pd.DataFrame:
 
     result = pd.DataFrame(rows)
     result.to_csv(outdir / "DAG_A_ATE_dowhy_results.csv", index=False)
+
     return result
+
+
+def run_dag_a_CATE(df: pd.DataFrame, outdir: Path) -> pd.DataFrame:
+    """
+    Estimate conditional treatment effects (CATE) for each
+    treatment relative to the reference treatment using DAG A.
+
+    Uses DoWhy linear regression with treatment-by-covariate
+    interactions and conditional estimates.
+    """
+
+    graph = dag_a_dot()
+
+    rows = []
+    cate_tables = []
+
+    for treatment in TREATMENTS:
+
+        print(f"\n=== DAG A: {treatment} -> {OUTCOME} (CATE) ===")
+
+        # Keep only reference and current treatment category
+        pair_df = df[
+            df["configuration"].isin(
+                [REFERENCE_TREATMENT, treatment]
+            )
+        ].copy().reset_index(drop=True)
+
+        # Convert comparison into binary treatment
+        pair_df["configuration_binary"] = (
+            pair_df["configuration"] == treatment
+        ).astype(int)
+
+        causal_model = CausalModel(
+            data=pair_df,
+            treatment="configuration_binary",
+            outcome=OUTCOME,
+            graph=graph,
+        )
+
+        identified = causal_model.identify_effect()
+
+        # Estimate conditional treatment effects
+        estimate = causal_model.estimate_effect(
+            identified,
+            method_name="backdoor.linear_regression",
+            control_value=0,
+            treatment_value=1,
+
+            # Retain the population-level target while
+            # calculating conditional estimates
+            target_units="ate",
+
+            confidence_intervals=True,
+            test_significance=True,
+
+            # Specify the variables that may modify
+            # the treatment effect
+            effect_modifiers=COVARIATES,
+
+            method_params={
+                "need_conditional_estimates": True,
+            }
+        )
+
+        # Store overall estimate and conditional estimates
+        rows.append({
+            "dag": "A",
+            "treatment": treatment,
+            "outcome": OUTCOME,
+            "estimand": "CATE",
+            "overall_mean_effect": float(estimate.value),
+            "identified_estimand": str(identified),
+            "method": "backdoor.linear_regression",
+            "effect_modifiers": ", ".join(COVARIATES),
+            "conditional_estimates": str(
+                getattr(estimate, "conditional_estimates", None)
+            ),
+        })
+
+        # Extract conditional estimates if available
+        conditional = getattr(
+            estimate,
+            "conditional_estimates",
+            None
+        )
+
+        if conditional is not None:
+
+            if isinstance(conditional, pd.DataFrame):
+                cate_df = conditional.reset_index()
+
+            elif isinstance(conditional, pd.Series):
+                cate_df = conditional.reset_index()
+
+            else:
+                cate_df = pd.DataFrame(conditional)
+
+            if not cate_df.empty:
+                cate_df["dag"] = "A"
+                cate_df["treatment"] = treatment
+                cate_df["outcome"] = OUTCOME
+
+                cate_tables.append(cate_df)
+
+        # Run the same refutation tests as the ATE analysis
+        for refuter_name in [
+            "random_common_cause",
+            "placebo_treatment_refuter",
+            "data_subset_refuter"
+        ]:
+            try:
+                refutation = causal_model.refute_estimate(
+                    identified,
+                    estimate,
+                    method_name=refuter_name,
+                    placebo_type="permute"
+                )
+
+                rows[-1][refuter_name] = str(refutation)
+
+                print(f"{refuter_name}: {refutation}")
+
+            except Exception as exc:
+
+                rows[-1][refuter_name] = f"FAILED: {exc}"
+
+                warnings.warn(
+                    f"{refuter_name} failed for "
+                    f"{treatment}: {exc}"
+                )
+
+    # Save overall CATE results
+    result = pd.DataFrame(rows)
+
+    result.to_csv(
+        outdir / "DAG_A_CATE_dowhy_results.csv",
+        index=False
+    )
+
+    # Save detailed subgroup-level CATE estimates
+    if cate_tables:
+
+        cate_results = pd.concat(
+            cate_tables,
+            ignore_index=True
+        )
+
+        cate_results.to_csv(
+            outdir / "DAG_A_CATE_conditional_estimates.csv",
+            index=False
+        )
+
+    return result
+
+def dag_b_dot() -> str:
+    """Exact DAG B edge list from generate_dags.py."""
+    edges = [
+        # Treatment -> primary mediators
+        ("configuration_binary", "n_task_description_edits"),
+        ("configuration_binary", "n_reflection_prompt_edits"),
+        ("configuration_binary", "n_tools_created"),
+
+        # Primary -> secondary mediators
+        ("n_task_description_edits", "api_calls"),
+        ("n_reflection_prompt_edits", "api_calls"),
+        ("n_tools_created", "n_custom_tool_uses"),
+        ("n_tools_created", "api_calls"),
+        ("n_custom_tool_uses", "api_calls"),
+
+        # Secondary mediators -> trajectory and outcome
+        ("api_calls", "total_tokens"),
+        ("api_calls", "resolved"),
+        ("total_tokens", "resolved"),
+        ("n_custom_tool_uses", "resolved"),
+        ("n_task_description_edits", "resolved"),
+        ("n_reflection_prompt_edits", "resolved"),
+
+        # Direct treatment -> outcome
+        ("configuration_binary", "resolved"),
+
+        # Pre-treatment covariates -> mediators and outcome
+        ("model", "resolved"),
+        ("model", "api_calls"),
+        ("model", "n_tools_created"),
+        ("model", "n_task_description_edits"),
+        ("model", "n_reflection_prompt_edits"),
+        ("difficulty", "resolved"),
+        ("difficulty", "api_calls"),
+        ("difficulty", "n_task_description_edits"),
+        ("difficulty", "n_reflection_prompt_edits"),
+        ("difficulty", "n_tools_created"),
+    ]
+    return "digraph {\n" + "\n".join(
+        f'  "{u}" -> "{v}";' for u, v in edges
+    ) + "\n}"
+
+def run_dag_b_mediation_nde(df: pd.DataFrame, outdir: Path) -> pd.DataFrame:
+
+    rows = []
+    graph = dag_b_dot()
+
+    for treatment in TREATMENTS:
+
+        print(f"\n=== DAG B: {treatment} -> {OUTCOME} (NDE) ===")
+
+        # Keep only reference and current treatment category
+        pair_df = df[
+            df["configuration"].isin(
+                [REFERENCE_TREATMENT, treatment]
+            )
+        ].copy().reset_index(drop=True)
+
+        # Convert comparison into binary treatment
+        pair_df["configuration_binary"] = (
+            pair_df["configuration"] == treatment
+        ).astype(int)
+
+        model_med = CausalModel(
+            data=pair_df,
+            treatment="configuration_binary",
+            outcome=OUTCOME,
+            graph=graph,
+        )
+
+        estimand_nde = model_med.identify_effect(estimand_type="nonparametric-nde")
+        estimate_nde = model_med.estimate_effect(
+            estimand_nde,
+            method_name="mediation.two_stage_regression",
+            confidence_intervals=True,
+            method_params={
+                "first_stage_model": LinearRegressionEstimator,
+                "second_stage_model": LinearRegressionEstimator,
+                "need_conditional_estimates": False,
+            },
+        )
+
+        rows.append({
+            "dag": "B",
+            "treatment": treatment,
+            "outcome": OUTCOME,
+            "estimand": "NDE",
+            "estimate": float(estimate_nde.value),
+            "identified_estimand": str(estimand_nde),
+            "method": "mediation.two_stage_regression",
+        })
+
+        #refute the NDE estimate using the same refutation tests as before
+        for refuter_name in [
+            "random_common_cause",
+            "placebo_treatment_refuter",
+            "data_subset_refuter"
+        ]:
+            try:
+                refutation = model_med.refute_estimate(
+                    estimand_nde,
+                    estimate_nde,
+                    method_name=refuter_name,
+                    placebo_type="permute"
+                )
+
+                rows[-1][refuter_name] = str(refutation)
+
+                print(f"{refuter_name}: {refutation}")
+
+            except Exception as exc:
+
+                rows[-1][refuter_name] = f"FAILED: {exc}"
+
+                warnings.warn(
+                    f"{refuter_name} failed for "
+                    f"{treatment}: {exc}"
+                )
+
+    result = pd.DataFrame(rows)
+    result.to_csv(outdir / "DAG_B_NDE_dowhy_results.csv", index=False)
+
+    return pd.DataFrame(result)
+
+
+def run_dag_b_mediation_nie(df: pd.DataFrame, outdir: Path) -> pd.DataFrame:
+
+    rows = []
+    graph = dag_b_dot()
+
+    for treatment in TREATMENTS:
+
+        print(f"\n=== DAG B: {treatment} -> {OUTCOME} (NIE) ===")
+
+        # Keep only reference and current treatment category
+        pair_df = df[
+            df["configuration"].isin(
+                [REFERENCE_TREATMENT, treatment]
+            )
+        ].copy().reset_index(drop=True)
+
+        # Convert comparison into binary treatment
+        pair_df["configuration_binary"] = (
+            pair_df["configuration"] == treatment
+        ).astype(int)
+
+        model_med = CausalModel(
+            data=pair_df,
+            treatment="configuration_binary",
+            outcome=OUTCOME,
+            graph=graph,
+        )
+
+        estimand_nie = model_med.identify_effect(estimand_type="nonparametric-nie")
+        estimate_nie = model_med.estimate_effect(
+            estimand_nie,
+            method_name="mediation.two_stage_regression",
+            confidence_intervals=True,
+            method_params={
+                "first_stage_model": LinearRegressionEstimator,
+                "second_stage_model": LinearRegressionEstimator,
+                "need_conditional_estimates": False,
+            },
+        )
+
+        rows.append({
+            "dag": "B",
+            "treatment": treatment,
+            "outcome": OUTCOME,
+            "estimand": "NIE",
+            "estimate": float(estimate_nie.value),
+            "identified_estimand": str(estimand_nie),
+            "method": "mediation.two_stage_regression",
+        })
+
+        #refute the NIE estimate using the same refutation tests as before
+        for refuter_name in [
+            "random_common_cause",
+            "placebo_treatment_refuter",
+            "data_subset_refuter"
+        ]:
+            try:
+                refutation = model_med.refute_estimate(
+                    estimand_nie,
+                    estimate_nie,
+                    method_name=refuter_name,
+                    placebo_type="permute"
+                )
+
+                rows[-1][refuter_name] = str(refutation)
+
+                print(f"{refuter_name}: {refutation}")
+
+            except Exception as exc:
+
+                rows[-1][refuter_name] = f"FAILED: {exc}"
+
+                warnings.warn(
+                    f"{refuter_name} failed for "
+                    f"{treatment}: {exc}"
+                )
+
+    result = pd.DataFrame(rows)
+    result.to_csv(outdir / "DAG_B_NIE_dowhy_results.csv", index=False)
+    return pd.DataFrame(result)
+
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -289,21 +597,31 @@ def main():
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
 
-    df_encoded = build_analysis_dataframe(pd.read_csv(args.data))
+    df = pd.read_csv(args.data)
+    df = df.drop(columns=["instance"])
 
-    print("Dataset rows:", len(df_encoded))
-    print("Observed resolution rate:", df_encoded[OUTCOME].mean())
+    print("Dataset rows:", len(df))
+    print("Observed resolution rate:", df[OUTCOME].mean())
 
-    # Save the exact graphs as used for identification.
-    #(outdir / "dag_a.dot").write_text(dag_a_dot(), encoding="utf-8")
-    #(outdir / "dag_b.dot").write_text(dag_b_dot(), encoding="utf-8")
+    # print("\n=== DAG A ATEs ===")
+    # ate = run_dag_a_ate(df, outdir)
+    # print(ate[["treatment", "estimate"]].to_string(index=False))
+    # print(f"\nFinished. Results are in: {outdir.resolve()}")
 
-    ate = run_dag_a_ate(df_encoded, outdir)
-
-    print("\n=== DAG A ATEs ===")
-    print(ate[["treatment", "estimate"]].to_string(index=False))
+    # print("\n=== DAG A CATEs ===")
+    # cate = run_dag_a_CATE(df, outdir)
+    # print(cate[["treatment", "conditional_estimates"]].to_string(index=False))
+    # print(f"\nFinished. Results are in: {outdir.resolve()}")
+    
+    print("\n=== DAG B Mediation Analysis (NDE) ===")
+    nde = run_dag_b_mediation_nde(df, outdir)
+    print(nde[["treatment", "estimate"]].to_string(index=False))
     print(f"\nFinished. Results are in: {outdir.resolve()}")
 
+    print("\n=== DAG B Mediation Analysis (NIE) ===")
+    nie = run_dag_b_mediation_nie(df, outdir)
+    print(nie[["treatment", "estimate"]].to_string(index=False))
+    print(f"\nFinished. Results are in: {outdir.resolve()}")
 
 if __name__ == "__main__":
     main()
