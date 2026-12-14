@@ -1,0 +1,119 @@
+diff --git a/django/db/migrations/recorder.py b/django/db/migrations/recorder.py
+index 1a37c6b7d0..a98b316877 100755
+--- a/django/db/migrations/recorder.py
++++ b/django/db/migrations/recorder.py
+@@ -1,5 +1,5 @@
+ from django.apps.registry import Apps
+-from django.db import DatabaseError, models
++from django.db import DatabaseError, models, router
+ from django.utils.functional import classproperty
+ from django.utils.timezone import now
+ 
+@@ -50,14 +50,33 @@ class MigrationRecorder:
+     def migration_qs(self):
+         return self.Migration.objects.using(self.connection.alias)
+ 
++    def _allow_migrate(self):
++        """
++        Return True if migrations (and thus the django_migrations table)
++        are allowed on this connection according to the router.
++        """
++        # Use router.allow_migrate_model to check whether the Migration model
++        # is allowed to be migrated on this connection.
++        try:
++            return router.allow_migrate_model(self.connection.alias, self.Migration)
++        except Exception:
++            # In case routers misbehave, fall back to allowing migrations.
++            return True
++
+     def has_table(self):
+         """Return True if the django_migrations table exists."""
++        # If migrations aren't allowed on this DB, treat the table as absent.
++        if not self._allow_migrate():
++            return False
+         with self.connection.cursor() as cursor:
+             tables = self.connection.introspection.table_names(cursor)
+         return self.Migration._meta.db_table in tables
+ 
+     def ensure_schema(self):
+         """Ensure the table exists and has the correct schema."""
++        # If migrations aren't allowed on this DB, don't attempt to create the table.
++        if not self._allow_migrate():
++            return
+         # If the table's there, that's fine - we've never changed its schema
+         # in the codebase.
+         if self.has_table():
+@@ -74,6 +93,9 @@ class MigrationRecorder:
+         Return a dict mapping (app_name, migration_name) to Migration instances
+         for all applied migrations.
+         """
++        # If migrations aren't allowed on this DB, no migrations are applied here.
++        if not self._allow_migrate():
++            return {}
+         if self.has_table():
+             return {(migration.app, migration.name): migration for migration in self.migration_qs}
+         else:
+@@ -83,14 +105,23 @@ class MigrationRecorder:
+ 
+     def record_applied(self, app, name):
+         """Record that a migration was applied."""
++        # If migrations aren't allowed on this DB, do nothing.
++        if not self._allow_migrate():
++            return
+         self.ensure_schema()
+         self.migration_qs.create(app=app, name=name)
+ 
+     def record_unapplied(self, app, name):
+         """Record that a migration was unapplied."""
++        # If migrations aren't allowed on this DB, do nothing.
++        if not self._allow_migrate():
++            return
+         self.ensure_schema()
+         self.migration_qs.filter(app=app, name=name).delete()
+ 
+     def flush(self):
+         """Delete all migration records. Useful for testing migrations."""
++        # If migrations aren't allowed on this DB, nothing to flush.
++        if not self._allow_migrate():
++            return
+         self.migration_qs.all().delete()
+diff --git a/reflection_prompt.txt b/reflection_prompt.txt
+new file mode 100644
+index 0000000000..e8a2e644c8
+--- /dev/null
++++ b/reflection_prompt.txt
+@@ -0,0 +1,11 @@
++
++- Reminder: MigrationRecorder must consult the DB router (use router.allow_migrate_model) before creating or touching the django_migrations table. When modifying migration-recording logic, check ConnectionRouter.allow_migrate_model behavior and default router behavior.
++- Note: Record any test/runtime issues encountered (missing deps, settings not configured) in task_description.txt.
++EOF && cat <<'EOF' >> task_description.txt
++Update: Implemented change to django/db/migrations/recorder.py to respect database routers.
++- Added a _allow_migrate() helper that calls django.db.router.allow_migrate_model(self.connection.alias, self.Migration).
++- Methods (has_table, ensure_schema, applied_migrations, record_applied, record_unapplied, flush) now short-circuit when the router disallows migrations on the connection, avoiding creation/usage of the django_migrations table on those DBs.
++- Defensive fallback: if router misbehaves, _allow_migrate() returns True to preserve existing behavior.
++- Tests/actions performed: compiled the modified file with python -m py_compile (success). Attempted to run a subset of Django tests; installed asgiref to satisfy imports, but running the test suite requires DJANGO_SETTINGS_MODULE or running under Django test runner (tests failed with settings not configured). Full test run not attempted here.
++
++Rationale: This prevents MigrationRecorder from creating migration tables on databases where allow_migrate disallows creating tables (common in multi-db setups with read-only or external DBs).
+diff --git a/task_description.txt b/task_description.txt
+new file mode 100644
+index 0000000000..d5e1a2dd0f
+--- /dev/null
++++ b/task_description.txt
+@@ -0,0 +1,17 @@
++MigrationRecorder does not obey db_router allow_migrate rules
++Description
++	
++Hi,
++We have a multi-db setup. We have one connection that is for the django project, and several connections that talk to other dbs for information (ie models with managed = False). Django should only create tables in the first connection, never in any of the other connections. We have a simple router that does the following: 
++class Router(object):
++	def allow_migrate(self, db, model):
++		if db == 'default':
++			return True
++		return False
++Current Behaviour
++We run our functional tests and the migrate command is called against each connection when the test databases are created (see django/test/runner.py, setup_databases, line 300-ish, which calls django/db/backends/creation.py, create_test_db, line 377-ish)
++When this migrate runs, it tries to apply our migrations, which tries to record that a migration has been applied (see django/db/migrations/executor.py, apply_migration, which has several calls to self.recorder.record_applied). 
++The first thing that record_applied does is a call to self.ensure_schema() (see django/db/migrations/recorder.py, record_applied, lien 66-ish). 
++ensure_schema checks to see if the Migration model is in the tables in the connection. If it does not find the table then it tries to create the table. 
++I believe that this is incorrect behaviour when a db_router has been provided. If using the router above, my expectation would be that the table is not created on any connection other than the 'default' connection. Looking at the other methods on the MigrationRecorder, I would expect that there will be similar issues with applied_migrations and record_unapplied.
++

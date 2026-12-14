@@ -1,0 +1,138 @@
+diff --git a/REFLECTION_PROMPT_PATH b/REFLECTION_PROMPT_PATH
+new file mode 100644
+index 0000000000..8b13789179
+--- /dev/null
++++ b/REFLECTION_PROMPT_PATH
+@@ -0,0 +1 @@
++
+diff --git a/django/forms/boundfield.py b/django/forms/boundfield.py
+index 88adadb37d..77206c608e 100644
+--- a/django/forms/boundfield.py
++++ b/django/forms/boundfield.py
+@@ -1,5 +1,6 @@
+ import datetime
+ import re
++from django.core.exceptions import ValidationError
+ 
+ from django.forms.utils import flatatt, pretty_name
+ from django.forms.widgets import Textarea, TextInput
+@@ -219,6 +220,28 @@ class BoundField:
+             data = data.replace(microsecond=0)
+         return data
+ 
++    def _did_change(self):
++        """Return True if the data for this BoundField differs from its initial value.
++
++        This mirrors the per-field logic previously in BaseForm.changed_data, and
++        handles the show_hidden_initial case by reading the hidden initial value
++        from the widget when present.
++        """
++        data_value = self.form._field_data_value(self.field, self.html_name)
++        if not self.field.show_hidden_initial:
++            initial_value = self.initial
++        else:
++            initial_prefixed_name = self.form.add_initial_prefix(self.name)
++            hidden_widget = self.field.hidden_widget()
++            try:
++                initial_value = self.field.to_python(
++                    self.form._widget_data_value(hidden_widget, initial_prefixed_name)
++                )
++            except ValidationError:
++                # Always assume data has changed if validation fails.
++                return True
++        return self.field.has_changed(initial_value, data_value)
++
+     def build_widget_attrs(self, attrs, widget=None):
+         widget = widget or self.field.widget
+         attrs = dict(attrs)  # Copy attrs to avoid modifying the argument.
+diff --git a/django/forms/forms.py b/django/forms/forms.py
+index d14037bfe9..737b414816 100644
+--- a/django/forms/forms.py
++++ b/django/forms/forms.py
+@@ -388,13 +388,14 @@ class BaseForm:
+ 
+     def _clean_fields(self):
+         for name, field in self.fields.items():
++            bf = self[name]
+             if field.disabled:
+-                value = self.get_initial_for_field(field, name)
++                value = bf.initial
+             else:
+-                value = self._field_data_value(field, self.add_prefix(name))
++                value = bf.data
+             try:
+                 if isinstance(field, FileField):
+-                    initial = self.get_initial_for_field(field, name)
++                    initial = bf.initial
+                     value = field.clean(value, initial)
+                 else:
+                     value = field.clean(value)
+@@ -404,7 +405,6 @@ class BaseForm:
+                     self.cleaned_data[name] = value
+             except ValidationError as e:
+                 self.add_error(name, e)
+-
+     def _clean_form(self):
+         try:
+             cleaned_data = self.clean()
+@@ -436,28 +436,7 @@ class BaseForm:
+ 
+     @cached_property
+     def changed_data(self):
+-        data = []
+-        for name, field in self.fields.items():
+-            data_value = self._field_data_value(field, self.add_prefix(name))
+-            if not field.show_hidden_initial:
+-                # Use the BoundField's initial as this is the value passed to
+-                # the widget.
+-                initial_value = self[name].initial
+-            else:
+-                initial_prefixed_name = self.add_initial_prefix(name)
+-                hidden_widget = field.hidden_widget()
+-                try:
+-                    initial_value = field.to_python(
+-                        self._widget_data_value(hidden_widget, initial_prefixed_name)
+-                    )
+-                except ValidationError:
+-                    # Always assume data has changed if validation fails.
+-                    data.append(name)
+-                    continue
+-            if field.has_changed(initial_value, data_value):
+-                data.append(name)
+-        return data
+-
++        return [bf.name for bf in self if bf._did_change()]
+     @property
+     def media(self):
+         """Return all media required to render the widgets on this form."""
+diff --git a/task_description.txt b/task_description.txt
+new file mode 100644
+index 0000000000..ffb47d77f5
+--- /dev/null
++++ b/task_description.txt
+@@ -0,0 +1,25 @@
++BaseForm's _clean_fields() and changed_data should access values via BoundField
++Description
++	 
++		(last modified by Chris Jerdonek)
++	 
++While working on #32917, I noticed that ​BaseForm._clean_fields() and ​BaseForm.changed_data don't currently access their values through a BoundField object. It would be better for consistency if they did, and to reduce the number of code paths.
++One consequence of the current code is that form._clean_fields() can return a different value from form[name].initial when they should be the same. This case is almost, but not quite, covered by ​test_datetime_clean_initial_callable_disabled() (the test can be adjusted to cover this case).
++As part of this ticket and in line with accessing data through the BoundField objects, I noticed that the code would also be simpler if the per-field logic of changed_data() were moved into a method of the BoundField class. It could be called something like bf.did_change(). This would be more appropriate because whether form data changed for a field is a property of its BoundField (as it depends on the underlying form data), as opposed to the unbound field. With this change, the method could change from its current ~20 lines to something like this--
++@cached_property
++def changed_data(self):
++	return [name for name, bf in self._bound_items() if bf._did_change()]
++A similar change could be made to BaseForm._clean_fields().
++
++
++
++---
++INSIGHTS ADDED AUTOMATICALLY:
++- Inspected django/forms/boundfield.py and django/forms/forms.py.
++- Added BoundField._did_change() to centralize change-detection logic, including
++  handling for show_hidden_initial using the field.hidden_widget and to_python.
++- Updated BaseForm.changed_data to iterate over BoundField objects and call
++  bf._did_change().
++- Updated BaseForm._clean_fields to use bf.data and bf.initial for consistency
++  so that the value seen by cleaning matches BoundField.initial/value.
++---

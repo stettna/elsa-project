@@ -1,0 +1,73 @@
+diff --git a/REFLECTION_PROMPT_PATH b/REFLECTION_PROMPT_PATH
+new file mode 100644
+index 0000000000..8b13789179
+--- /dev/null
++++ b/REFLECTION_PROMPT_PATH
+@@ -0,0 +1 @@
++
+diff --git a/django/core/management/__init__.py b/django/core/management/__init__.py
+index 5f2e64761e..b7e4418ec8 100644
+--- a/django/core/management/__init__.py
++++ b/django/core/management/__init__.py
+@@ -130,11 +130,26 @@ def call_command(command_name, *args, **options):
+                 yield opt
+ 
+     parser_actions = list(get_actions(parser))
++    def get_required_group_actions(parser):
++        # Yield actions that belong to required mutually exclusive groups,
++        # traversing into subparsers as needed.
++        for opt in parser._actions:
++            if isinstance(opt, _SubParsersAction):
++                for sub_opt in opt.choices.values():
++                    yield from get_required_group_actions(sub_opt)
++        for group in getattr(parser, '_mutually_exclusive_groups', ()): 
++            if getattr(group, 'required', False):
++                for action in getattr(group, '_group_actions', ()): 
++                    yield action
++
++    group_required_dests = {a.dest for a in get_required_group_actions(parser)}
+     # Any required arguments which are passed in via **options must be passed
+-    # to parse_args().
++    # to parse_args(). Also include any options that are part of a required
++    # mutually exclusive group.
+     parse_args += [
+         '{}={}'.format(min(opt.option_strings), arg_options[opt.dest])
+-        for opt in parser_actions if opt.required and opt.dest in options
++        for opt in parser_actions
++        if opt.dest in options and (opt.required or opt.dest in group_required_dests)
+     ]
+     defaults = parser.parse_args(args=parse_args)
+     defaults = dict(defaults._get_kwargs(), **arg_options)
+diff --git a/task_description.txt b/task_description.txt
+new file mode 100644
+index 0000000000..d0805dae5c
+--- /dev/null
++++ b/task_description.txt
+@@ -0,0 +1,27 @@
++call_command fails when argument of required mutually exclusive group is passed in kwargs.
++Description
++	
++This error 
++django.core.management.base.CommandError: Error: one of the arguments --shop-id --shop is required
++is raised when I run 
++call_command('my_command', shop_id=1)
++the argument 'shop_id' is part of a required mutually exclusive group:
++shop = parser.add_mutually_exclusive_group(required=True)
++shop.add_argument('--shop-id', nargs='?', type=int, default=None, dest='shop_id')
++shop.add_argument('--shop', nargs='?', type=str, default=None, dest='shop_name')
++However, everything is fine when I call this command in this way:
++call_command('my_command, '--shop-id=1')
++In django sources I found that only those keyword arguments of call_command are passed to the parser that are defined as required:
++# Any required arguments which are passed in via '**options' must be passed
++# to parse_args().
++parse_args += [
++	'{}={}'.format(min(opt.option_strings), arg_options[opt.dest])
++	for opt in parser._actions if opt.required and opt.dest in options
++]
++but in this special case both of them individually are not required, they are actually part of a group that is required. And the code of call_command does nothing with groups defined in the parser.
++
++INSIGHTS ADDED: Found that call_command only included parser actions with opt.required when building parse_args, which misses actions that are part of a mutually exclusive group that is required as a whole. This caused calls like call_command('my_command', shop_id=1) to fail because --shop-id is not individually required even though it belongs to a required mutually exclusive group (--shop-id / --shop). I patched django/core/management/__init__.py to:
++- Traverse parser._actions (including subparsers) and parser._mutually_exclusive_groups to collect actions that belong to required mutually exclusive groups.
++- Add those actions' dest names to a group_required_dests set.
++- Include options whose dest is in options and either opt.required or opt.dest in group_required_dests when constructing parse_args.
++This should allow kwargs for mutually exclusive required group options to be honored by call_command. Then ran a syntax check (py_compile) on the modified file.

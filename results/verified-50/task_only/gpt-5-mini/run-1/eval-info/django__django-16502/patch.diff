@@ -1,0 +1,74 @@
+diff --git a/REFLECTION_PROMPT_PATH b/REFLECTION_PROMPT_PATH
+new file mode 100644
+index 0000000000..8b13789179
+--- /dev/null
++++ b/REFLECTION_PROMPT_PATH
+@@ -0,0 +1 @@
++
+diff --git a/django/core/servers/basehttp.py b/django/core/servers/basehttp.py
+index fef5532e58..99d45b1dc7 100644
+--- a/django/core/servers/basehttp.py
++++ b/django/core/servers/basehttp.py
+@@ -146,6 +146,28 @@ class ServerHandler(simple_server.ServerHandler):
+     def close(self):
+         self.get_stdin().read()
+         super().close()
++    def write(self, data):
++        """WSGI write callable as specified by PEP 3333.
++
++        Don't send response body data for HEAD requests while still sending
++        the headers and computing Content-Length.
++        """
++        assert type(data) is bytes, "write() argument must be a bytes instance"
++        if not self.status:
++            raise AssertionError("write() before start_response()")
++        elif not self.headers_sent:
++            # Before the first output, send the stored headers
++            self.bytes_sent = len(data)
++            self.send_headers()
++        else:
++            self.bytes_sent += len(data)
++
++        # Do not send a response body for HEAD requests (RFC 2616, section 4.3).
++        if self.environ.get("REQUEST_METHOD", "").upper() == "HEAD":
++            return
++
++        self._write(data)
++        self._flush()
+ 
+ 
+ class WSGIRequestHandler(simple_server.WSGIRequestHandler):
+diff --git a/task_description.txt b/task_description.txt
+new file mode 100644
+index 0000000000..8cf1e60572
+--- /dev/null
++++ b/task_description.txt
+@@ -0,0 +1,28 @@
++Summary of work and findings:
++
++Issue:
++- runserver was returning response bodies for HTTP HEAD requests, violating RFC 2616 section 4.3.
++- This regression appeared after removal of internal body-stripping in favor of relying on external WSGI servers; runserver (Django's internal server) did not perform the stripping.
++
++What I changed:
++- File modified: django/core/servers/basehttp.py
++- Change: Added a write(self, data) method to ServerHandler (right after its close() method).
++  - The new write() follows PEP 3333 semantics: it updates bytes_sent and ensures headers are sent.
++  - Crucially, if environ['REQUEST_METHOD'] == 'HEAD', it does not forward the body to _write/_flush, effectively suppressing the response body for HEAD requests while preserving headers and Content-Length.
++  - This matches the expectation that HEAD responses include the same headers as GET but without a response body.
++
++Why this approach:
++- The wsgiref BaseHandler / SimpleHandler's write() normally writes body bytes directly. To avoid sending bodies for HEAD requests in Django's development server, overriding ServerHandler.write lets us keep header behavior and byte counting intact but skip actual transmission of body bytes for HEAD requests.
++
++Testing and limitations:
++- I attempted a small programmatic test to invoke ServerHandler with a HEAD environ and a WSGI app that returns a body. That failed in this environment due to a missing dependency:
++  - ModuleNotFoundError: No module named 'asgiref'
++  - Because importing django modules pulls in asgiref-related utilities, I couldn't run the test here.
++- The change is localized and non-invasive: it only affects Django's ServerHandler used by runserver/testserver, preserving behavior for other WSGI servers.
++
++Notes for reviewer:
++- Please run the project's test suite in an environment with required dependencies (asgiref installed) and also run a manual check:
++  1. ./manage.py runserver
++  2. In another terminal: curl -i -X HEAD http://127.0.0.1:8000/
++  - Confirm that only headers are returned (no HTML body), and Content-Length/header behavior matches GET responses.
++

@@ -28,13 +28,6 @@ import pandas as pd
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
-#Assign each model a unique integer value for easier processing
-MODELS = {
-    "gpt-5": 1,
-    "llama4-scout": 2,
-    "qwen3-coder-30b": 3,
-}
-
 #Gives binary representation the active evo tasks in the configuration.
 #Encoded as (task, reflection, tool)
 EVOL_TASKS = {
@@ -50,6 +43,7 @@ EVOL_TASKS = {
 
 PATH_TO_AG_CSV = "../results/aggregated_results.csv"   #Assumes script is run from within the scripts directory
 PATH_TO_IN_CSV = "../results/per_instance_results.csv" #Assumes script is run from within the scripts directory
+PATH_TO_AV_CSV = "../results/average_instance_results.csv" #Assumes script is run from within the scripts directory
 
 AG_MODE = 'w'  # Start with write mode for the aggregated CSV
 IN_MODE = 'w'  # Start with write mode for the per-instance CSV
@@ -161,7 +155,6 @@ def extract_tool_stats(traj_path: Path) -> Dict[str, int]:
     if tools_json_path is None:
         return {
             "n_tools_created": 0,
-            #"n_unique_tools_created": 0,
             "n_custom_tool_uses": 0,
         }
 
@@ -173,15 +166,6 @@ def extract_tool_stats(traj_path: Path) -> Dict[str, int]:
 
         # "Tools created" counts every tool definition/version record.
         n_tools_created = len(tool_records)
-
-        # "Unique tools created" collapses multiple versions/overwrites of the
-        # same tool file path into a single tool.
-        unique_tool_paths = {
-            record.get("path")
-            for record in tool_records
-            if isinstance(record.get("path"), str) and record.get("path")
-        }
-        n_unique_tools_created = len(unique_tool_paths)
 
         n_custom_tool_uses = 0
 
@@ -207,7 +191,6 @@ def extract_tool_stats(traj_path: Path) -> Dict[str, int]:
 
         return {
             "n_tools_created": n_tools_created,
-            #"n_unique_tools_created" : n_unique_tools_created,
             "n_custom_tool_uses": n_custom_tool_uses,
         }
 
@@ -295,6 +278,7 @@ def write_to_ag_csv(rows):
             writer.writeheader()
         writer.writerows(rows)
 
+
 def write_to_in_csv(rows):
     """Write aggregated rows to CSV."""
     with open(PATH_TO_IN_CSV, IN_MODE, newline="", encoding="utf-8") as f:
@@ -319,12 +303,13 @@ def write_to_in_csv(rows):
         )
         if IN_MODE == 'w':
             writer.writeheader()
-        writer.writerows(rows)      
+        writer.writerows(rows)
+
 
 def process_config_directory(config_dir: Path, difficulty_dict: Dict[str, int]):
     """Process a single configuration directory."""
 
-    config = str(config_dir).split("/")[-1]
+    config = config_dir.name
 
     for model_dir in config_dir.iterdir():
 
@@ -333,29 +318,6 @@ def process_config_directory(config_dir: Path, difficulty_dict: Dict[str, int]):
             print(f"Warning: '{model_dir}' is not a directory; skipping.")
             continue
 
-        model = str(model_dir).split("/")[-1]
-
-        #Initialize cumulative statistics for the model/configuration
-        avg_total_tokens = 0.0
-        avg_api_calls = 0.0
-        avg_task_description_edits = 0.0
-        avg_reflection_prompt_edits = 0.0
-        avg_tools_created = 0.0
-        avg_unique_tools_created = 0.0
-        avg_custom_tool_uses = 0.0
-        resolve_rate = 0.0
-
-        #Total counters for the model/configuration
-        total_total_tokens = 0.0
-        total_api_calls = 0
-        total_task_description_edits = 0
-        total_reflection_prompt_edits = 0
-        total_tools_created = 0
-        total_unique_tools_created = 0
-        total_custom_tool_uses = 0
-
-        NUMBER_OF_RUNS = len(list(model_dir.iterdir()))  # Count the number of runs for this model/configuration
-
         #Process each model dir in config dir
         model = model_dir.name
 
@@ -363,31 +325,18 @@ def process_config_directory(config_dir: Path, difficulty_dict: Dict[str, int]):
 
             resolved_ids = get_resolved_ids(str(run_dir) + "/eval-results.json")
 
-            run_total_tokens = 0.0
-            run_api_calls = 0
-            run_task_description_edits = 0
-            run_reflection_prompt_edits = 0
-            run_tools_created = 0
-            run_unique_tools_created = 0
-            run_custom_tool_uses = 0
-            run_resolved = 0
-
-            count =  0
-
             for file_path in find_traj_files(run_dir):
                 stats = extract_stats(file_path)
 
                 if stats is None:
                     continue
 
-                resolved = int(stats["instance"] in resolved_ids)
-
                 difficulty = difficulty_dict.get(stats["instance"], None)
 
-                config_tuple = EVOL_TASKS.get(config, (0, 0, 0))
+                config_tuple = EVOL_TASKS.get(config, (-1, -1, -1))
 
                 stats.update({
-                                "resolved": resolved,
+                                "resolved": int(stats["instance"] in resolved_ids),
                                 "configuration": config,
                                 "model" : model,
                                 "task_evolution": config_tuple[0],
@@ -400,57 +349,201 @@ def process_config_directory(config_dir: Path, difficulty_dict: Dict[str, int]):
                 global IN_MODE
                 IN_MODE = 'a'  # Switch to append mode after the first write
 
-                run_total_tokens += float(stats["total_tokens"])
-                run_api_calls += int(stats["api_calls"])
-                run_task_description_edits += int(stats.get("n_task_description_edits", 0))
-                run_reflection_prompt_edits += int(stats.get("n_reflection_prompt_edits", 0))
-                run_tools_created += int(stats.get("n_tools_created", 0))
-                run_unique_tools_created += int(stats.get("n_unique_tools_created", 0))
-                run_custom_tool_uses += int(stats.get("n_custom_tool_uses", 0))
-                run_resolved += resolved
-                count += 1
 
-            avg_total_tokens += round(run_total_tokens / count, 2) if count else 0.0
-            avg_api_calls += round(run_api_calls / count, 2) if count else 0.0
-            avg_task_description_edits += round(run_task_description_edits / count, 2) if count else 0.0
-            avg_reflection_prompt_edits += round(run_reflection_prompt_edits / count, 2) if count else 0.0
-            avg_tools_created += round(run_tools_created / count, 2) if count else 0.0
-            avg_unique_tools_created += round(run_unique_tools_created / count, 2) if count else 0.0
-            avg_custom_tool_uses += round(run_custom_tool_uses / count, 2) if count else 0.0
-            resolve_rate += round(run_resolved / count, 2) if count else 0.0
+def average_results(csv_path):
+    """
+    Average experiment results across three iterations.
 
-            total_total_tokens += run_total_tokens
-            total_api_calls += run_api_calls
-            total_task_description_edits += run_task_description_edits
-            total_reflection_prompt_edits += run_reflection_prompt_edits
-            total_tools_created += run_tools_created
-            total_unique_tools_created += run_unique_tools_created     
-            total_custom_tool_uses += run_custom_tool_uses
+    Groups rows by:
+        instance, configuration, model
 
-        cummulative_stats = {
-            "model" :  model,
-            "configuration" : config,
-            "total_total_tokens" : round(total_total_tokens/NUMBER_OF_RUNS, 2),
-            "total_api_calls" : round(total_api_calls/NUMBER_OF_RUNS, 2),
-            "total_task_description_edits" : round(total_task_description_edits/NUMBER_OF_RUNS, 2),
-            "total_reflection_prompt_edits" : round(total_reflection_prompt_edits/NUMBER_OF_RUNS, 2),
-            "total_tools_created" : round(total_tools_created/NUMBER_OF_RUNS, 2),
-            #"total_unique_tools_created" : round(total_unique_tools_created/NUMBER_OF_RUNS, 2),
-            "total_custom_tool_uses" : round(total_custom_tool_uses/NUMBER_OF_RUNS, 2),
-            "avg_total_tokens" : round(avg_total_tokens/NUMBER_OF_RUNS, 2),
-            "avg_api_calls" : round(avg_api_calls/NUMBER_OF_RUNS, 2),
-            "avg_task_edits" : round(avg_task_description_edits/NUMBER_OF_RUNS, 2),
-            "avg_reflection_edits" : round(avg_reflection_prompt_edits/NUMBER_OF_RUNS, 2),
-            "avg_tools_created" : round(avg_tools_created/NUMBER_OF_RUNS, 2),
-            #"avg_unique_tools_created" : round(avg_unique_tools_created/NUMBER_OF_RUNS, 2),
-            "avg_tools_used" : round(avg_custom_tool_uses/NUMBER_OF_RUNS, 2),
-            "resolve_rate" : round(resolve_rate/NUMBER_OF_RUNS, 2)
-        }
+    Returns:
+        Averaged pandas DataFrame
+    """
 
-        write_to_ag_csv([cummulative_stats])
+    # Composite key identifying each experiment setup
+    key_columns = [
+        "instance",
+        "configuration",
+        "model"
+    ]
 
-        global AG_MODE
-        AG_MODE = 'a'  # Switch to append mode after the first write
+    # Columns to average
+    avg_columns = [
+        "api_calls",
+        "total_tokens",
+        "n_task_description_edits",
+        "n_reflection_prompt_edits",
+        "n_tools_created",
+        "n_custom_tool_uses",
+        "resolved"
+    ]
+
+    # Read CSV
+    df = pd.read_csv(csv_path)
+
+    # Validate required columns
+    required = key_columns + avg_columns
+    missing = [col for col in required if col not in df.columns]
+
+    if missing:
+        raise ValueError(f"Missing required columns: {missing}")
+
+    # Ensure each experiment has exactly three iterations
+    counts = df.groupby(key_columns, dropna=False).size()
+    invalid = counts[counts != 3]
+
+    if not invalid.empty:
+        raise ValueError(
+            f"Expected exactly 3 iterations per experiment. "
+            f"Found {len(invalid)} groups with incorrect row counts."
+        )
+
+    # Average specified columns and retain first value for others
+    aggregations = {
+        col: ("mean" if col in avg_columns else "first")
+        for col in df.columns
+    }
+
+    result_df = (
+        df.groupby(
+            key_columns,
+            as_index=False,
+            sort=False,
+            dropna=False
+        )
+        .agg(aggregations)
+    )
+
+    # Convert resolved back to an integer (binary majority outcome)
+    result_df["resolved"] = (
+        result_df["resolved"].round().astype(int)
+    )
+
+    result_df = result_df.round(2)  # Round numeric columns to 2 decimal places
+
+    # Export results
+    result_df.to_csv(PATH_TO_AV_CSV, index=False)
+
+    return result_df
+
+def aggregate_results(averaged_df):
+    """
+    Generate cumulative and average results for each
+    model/configuration combination across 50 instances.
+    """
+
+    # Composite grouping key
+    key_columns = [
+        "model",
+        "configuration"
+    ]
+
+    # Columns to preserve from the original DataFrame
+    metadata_columns = [
+        "task_evolution",
+        "reflection_evolution",
+        "tool_evolution"
+    ]
+
+    # Metrics to aggregate
+    metrics = {
+        "api_calls": "api_calls",
+        "total_tokens": "total_tokens",
+        "n_task_description_edits": "task_edits",
+        "n_reflection_prompt_edits": "reflection_edits",
+        "n_tools_created": "tools_created",
+        "n_custom_tool_uses": "tools_used"
+    }
+
+    # Validate required columns
+    required_columns = (
+        key_columns
+        + metadata_columns
+        + list(metrics.keys())
+        + ["resolved", "instance"]
+    )
+
+    missing = [
+        col for col in required_columns
+        if col not in averaged_df.columns
+    ]
+
+    if missing:
+        raise ValueError(
+            f"Missing required columns: {missing}"
+        )
+
+    # Ensure each model/configuration has exactly 50 instances
+    counts = averaged_df.groupby(key_columns).agg(
+        total_instances=("instance", "nunique"),
+        total_rows=("instance", "size")
+    )
+
+    invalid = counts[
+        (counts["total_instances"] != 50)
+        | (counts["total_rows"] != 50)
+    ]
+
+    if not invalid.empty:
+        raise ValueError(
+            "Expected exactly 50 unique instances per "
+            "model/configuration combination.\n"
+            f"Invalid groups:\n{invalid}"
+        )
+
+    # Define aggregation operations
+    aggregations = {
+        col: "first" for col in metadata_columns
+    }
+
+    for metric in metrics:
+        aggregations[metric] = ["sum", "mean"]
+
+    aggregations["resolved"] = "mean"
+
+    # Group and aggregate
+    summary_df = (
+        averaged_df
+        .groupby(key_columns, as_index=False)
+        .agg(aggregations)
+    )
+
+    # Flatten the resulting MultiIndex columns
+    summary_df.columns = [
+        "_".join(col).strip("_")
+        if isinstance(col, tuple)
+        else col
+        for col in summary_df.columns
+    ]
+
+    # Rename columns to the requested names
+    rename_columns = {
+        "api_calls_sum": "total_api_calls",
+        "total_tokens_sum": "total_total_tokens",
+        "n_task_description_edits_sum": "total_task_description_edits",
+        "n_reflection_prompt_edits_sum": "total_reflection_prompt_edits",
+        "n_tools_created_sum": "total_tools_created",
+        "n_custom_tool_uses_sum": "total_custom_tool_uses",
+
+        "api_calls_mean": "avg_api_calls",
+        "total_tokens_mean": "avg_total_tokens",
+        "n_task_description_edits_mean": "avg_task_edits",
+        "n_reflection_prompt_edits_mean": "avg_reflection_edits",
+        "n_tools_created_mean": "avg_tools_created",
+        "n_custom_tool_uses_mean": "avg_tools_used",
+
+        "resolved_mean": "resolve_rate"
+    }
+
+    summary_df = summary_df.rename(
+        columns=rename_columns
+    )
+
+    summary_df = summary_df.round(2)  # Round numeric columns to 2 decimal places
+
+    # Export summary CSV
+    summary_df.to_csv(PATH_TO_AG_CSV, index=False)
 
 
 def main():
@@ -471,6 +564,9 @@ def main():
         return 1
 
     difficulty_dict = get_difficulty_from_instance_dict()
+    if difficulty_dict is None:
+        print("Error: could not load instance difficulties.")
+        return 1
 
     config_paths = list(root.iterdir())
     for path in config_paths:
@@ -478,6 +574,10 @@ def main():
             print(f"Warning: '{path}' is not a directory; skipping.")
             continue
         process_config_directory(path, difficulty_dict)
+
+    #Use instances results to calculate average results for each model/configuration combination then aggregates those results into a summary csv
+    averaged_df = average_results(PATH_TO_IN_CSV)
+    aggregate_results(averaged_df)
 
     return 0
 

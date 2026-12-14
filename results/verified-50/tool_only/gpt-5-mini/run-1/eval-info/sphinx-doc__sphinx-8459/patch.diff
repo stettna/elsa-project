@@ -1,0 +1,177 @@
+diff --git a/REFLECTION_PROMPT_PATH b/REFLECTION_PROMPT_PATH
+new file mode 100644
+index 000000000..8b1378917
+--- /dev/null
++++ b/REFLECTION_PROMPT_PATH
+@@ -0,0 +1 @@
++
+diff --git a/TASK_DESCRIPTION_PATH b/TASK_DESCRIPTION_PATH
+new file mode 100644
+index 000000000..e69de29bb
+diff --git a/sphinx/util/typing.py b/sphinx/util/typing.py
+index 18649433b..2886d4d71 100644
+--- a/sphinx/util/typing.py
++++ b/sphinx/util/typing.py
+@@ -61,15 +61,55 @@ def get_type_hints(obj: Any, globalns: Dict = None, localns: Dict = None) -> Dic
+     """Return a dictionary containing type hints for a function, method, module or class object.
+ 
+     This is a simple wrapper of `typing.get_type_hints()` that does not raise an error on
+-    runtime.
++    runtime.  If *localns* is provided as a mapping of alias names to strings, it is
++    interpreted as *type_aliases* (for compatibility with callers that pass
++    autodoc_type_aliases as the third argument).  In that case we try to resolve those
++    qualnames to actual objects and pass them as the local namespace to typing.get_type_hints,
++    then replace evaluated annotations that match those objects with the alias qualname
++    strings so that stringify() will render the alias in descriptions.
+     """
+     from sphinx.util.inspect import safe_getattr  # lazy loading
++    from types import ModuleType
++    import importlib
++
++    # Detect whether localns is actually a mapping of type aliases (name -> qualname)
++    type_aliases = None
++    resolved_localns = None
++    if isinstance(localns, dict) and all(isinstance(k, str) and isinstance(v, str)
++                                         for k, v in localns.items()):
++        type_aliases = localns
++        # Try to resolve qualname strings to actual objects for use as localns
++        resolved_localns = {}
++        for alias_name, alias_qualname in type_aliases.items():
++            try:
++                if '.' in alias_qualname:
++                    modname, _, attr = alias_qualname.rpartition('.')
++                    mod = importlib.import_module(modname)
++                    val = getattr(mod, attr)
++                else:
++                    val = importlib.import_module(alias_qualname)
++            except Exception:
++                val = None
++            if val is not None:
++                resolved_localns[alias_name] = val
++        if not resolved_localns:
++            resolved_localns = None
++        # use resolved_localns for typing.get_type_hints localns param
++        localns = resolved_localns
++
++    # Choose an appropriate globalns for typing.get_type_hints so that
++    # postponed (string) annotations on modules/functions can be resolved.
++    typing_globalns = globalns
++    if isinstance(obj, ModuleType):
++        typing_globalns = getattr(obj, '__dict__', None)
++    else:
++        typing_globalns = getattr(obj, '__globals__', None) or globalns
+ 
+     try:
+-        return typing.get_type_hints(obj, None, localns)
++        hints = typing.get_type_hints(obj, typing_globalns, localns)
+     except NameError:
+         # Failed to evaluate ForwardRef (maybe TYPE_CHECKING)
+-        return safe_getattr(obj, '__annotations__', {})
++        hints = safe_getattr(obj, '__annotations__', {})
+     except TypeError:
+         return {}
+     except KeyError:
+@@ -79,6 +119,78 @@ def get_type_hints(obj: Any, globalns: Dict = None, localns: Dict = None) -> Dic
+         # AttributeError is raised on 3.5.2 (fixed by 3.5.3)
+         return {}
+ 
++    # If type_aliases were provided, replace evaluated annotation objects
++    # that match the aliased objects with the alias qualname string so that
++    # stringify() will display the alias when rendering descriptions.
++    if type_aliases:
++        # Build map of object id -> alias qualname from resolved_localns if available,
++        # otherwise try to look up the alias on the module of obj.
++        alias_map = {}
++        if resolved_localns:
++            for name, qual in type_aliases.items():
++                obj_val = resolved_localns.get(name)
++                if obj_val is not None:
++                    alias_map[id(obj_val)] = qual
++        else:
++            # attempt to resolve on the object's module
++            module_obj = None
++            if isinstance(obj, ModuleType):
++                module_obj = obj
++            else:
++                modname = getattr(obj, '__module__', None)
++                if modname:
++                    try:
++                        module_obj = importlib.import_module(modname)
++                    except Exception:
++                        module_obj = None
++            if module_obj is not None:
++                for name, qual in type_aliases.items():
++                    try:
++                        obj_val = getattr(module_obj, name)
++                    except Exception:
++                        obj_val = None
++                    if obj_val is not None:
++                        alias_map[id(obj_val)] = qual
++
++        if alias_map:
++            for k, v in list(hints.items()):
++                if id(v) in alias_map:
++                    hints[k] = alias_map[id(v)]
++
++    return hints
++
++    # If type_aliases were provided, try to replace evaluated annotation objects
++    # that match the aliased objects with the alias qualname string so that
++    # stringify() will display the alias when rendering descriptions.
++    if type_aliases:
++        # determine module to look up aliases on
++        module_obj = None
++        if isinstance(obj, ModuleType):
++            module_obj = obj
++        else:
++            modname = getattr(obj, '__module__', None)
++            if modname:
++                try:
++                    module_obj = importlib.import_module(modname)
++                except Exception:
++                    module_obj = None
++        if module_obj is not None:
++            alias_map = {}
++            for alias_name, alias_qualname in type_aliases.items():
++                try:
++                    alias_obj = getattr(module_obj, alias_name)
++                except Exception:
++                    alias_obj = None
++                if alias_obj is not None:
++                    alias_map[id(alias_obj)] = alias_qualname
++            if alias_map:
++                for k, v in list(hints.items()):
++                    # if the evaluated hint object matches an aliased object, replace it
++                    if id(v) in alias_map:
++                        hints[k] = alias_map[id(v)]
++
++    return hints
++
+ 
+ def is_system_TypeVar(typ: Any) -> bool:
+     """Check *typ* is system defined TypeVar."""
+diff --git a/test_module_data.py b/test_module_data.py
+new file mode 100644
+index 000000000..2b42c145e
+--- /dev/null
++++ b/test_module_data.py
+@@ -0,0 +1,6 @@
++from __future__ import annotations
++from typing import Any, Dict
++
++JSONObject = Dict[str, Any]
++
++data: JSONObject = {}
+diff --git a/test_types.py b/test_types.py
+new file mode 100644
+index 000000000..0009e4bbd
+--- /dev/null
++++ b/test_types.py
+@@ -0,0 +1,7 @@
++from __future__ import annotations
++from typing import Any, Dict
++
++JSONObject = Dict[str, Any]
++
++def sphinx_doc(data: JSONObject) -> JSONObject:
++    return {}

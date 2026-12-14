@@ -1,0 +1,133 @@
+diff --git a/REFLECTION_PROMPT_PATH b/REFLECTION_PROMPT_PATH
+new file mode 100644
+index 000000000..8b1378917
+--- /dev/null
++++ b/REFLECTION_PROMPT_PATH
+@@ -0,0 +1 @@
++
+diff --git a/sphinx/ext/autodoc/__init__.py b/sphinx/ext/autodoc/__init__.py
+index 278e47d88..8d7fac8bc 100644
+--- a/sphinx/ext/autodoc/__init__.py
++++ b/sphinx/ext/autodoc/__init__.py
+@@ -1718,7 +1718,7 @@ class DataDocumenter(ModuleLevelDocumenter):
+             # obtain annotation for this data
+             annotations = get_type_hints(self.parent, None, self.config.autodoc_type_aliases)
+             if self.objpath[-1] in annotations:
+-                objrepr = stringify_typehint(annotations.get(self.objpath[-1]))
++                objrepr = stringify_typehint(annotations.get(self.objpath[-1]), self.config.autodoc_type_aliases)
+                 self.add_line('   :type: ' + objrepr, sourcename)
+             else:
+                 key = ('.'.join(self.objpath[:-1]), self.objpath[-1])
+@@ -1795,7 +1795,7 @@ class GenericAliasDocumenter(DataDocumenter):
+ 
+     def add_content(self, more_content: Optional[StringList], no_docstring: bool = False
+                     ) -> None:
+-        name = stringify_typehint(self.object)
++        name = stringify_typehint(self.object, self.config.autodoc_type_aliases)
+         content = StringList([_('alias of %s') % name], source='')
+         super().add_content(content)
+ 
+@@ -1834,7 +1834,7 @@ class TypeVarDocumenter(DataDocumenter):
+                     ) -> None:
+         attrs = [repr(self.object.__name__)]
+         for constraint in self.object.__constraints__:
+-            attrs.append(stringify_typehint(constraint))
++            attrs.append(stringify_typehint(constraint, self.config.autodoc_type_aliases))
+         if self.object.__covariant__:
+             attrs.append("covariant=True")
+         if self.object.__contravariant__:
+@@ -2105,7 +2105,7 @@ class AttributeDocumenter(DocstringStripSignatureMixin, ClassLevelDocumenter):
+             # obtain type annotation for this attribute
+             annotations = get_type_hints(self.parent, None, self.config.autodoc_type_aliases)
+             if self.objpath[-1] in annotations:
+-                objrepr = stringify_typehint(annotations.get(self.objpath[-1]))
++                objrepr = stringify_typehint(annotations.get(self.objpath[-1]), self.config.autodoc_type_aliases)
+                 self.add_line('   :type: ' + objrepr, sourcename)
+             else:
+                 key = ('.'.join(self.objpath[:-1]), self.objpath[-1])
+diff --git a/sphinx/util/typing.py b/sphinx/util/typing.py
+index 18649433b..ab5bd029b 100644
+--- a/sphinx/util/typing.py
++++ b/sphinx/util/typing.py
+@@ -275,8 +275,33 @@ def _restify_py36(cls: Optional["Type"]) -> str:
+             return ':obj:`%s.%s`' % (cls.__module__, qualname)
+ 
+ 
+-def stringify(annotation: Any) -> str:
++def stringify(annotation: Any, type_aliases: Optional[Dict[str, str]] = None) -> str:
+     """Stringify type annotation object."""
++
++    # If type_aliases provided, try to map the annotation to a configured alias.
++    # The mapping values are expected to be fully-qualified names like 'module.Name'.
++    if type_aliases:
++        try:
++            import importlib
++            for alias, target in type_aliases.items():
++                try:
++                    modname, attr = target.rsplit('.', 1)
++                    mod = importlib.import_module(modname)
++                    target_obj = getattr(mod, attr, None)
++                except Exception:
++                    target_obj = None
++                if target_obj is None:
++                    continue
++                try:
++                    # Prefer direct equality, but fall back to repr comparison for typing objects.
++                    if target_obj == annotation or repr(target_obj) == repr(annotation):
++                        # Return the configured fully-qualified name for documentation.
++                        return target
++                except Exception:
++                    continue
++        except Exception:
++            # If anything goes wrong during alias resolution, ignore and continue.
++            pass
+     if isinstance(annotation, str):
+         if annotation.startswith("'") and annotation.endswith("'"):
+             # might be a double Forward-ref'ed type.  Go unquoting.
+diff --git a/task_description.txt b/task_description.txt
+new file mode 100644
+index 000000000..2eb7b8828
+--- /dev/null
++++ b/task_description.txt
+@@ -0,0 +1,27 @@
++Original issue:
++autodoc_type_aliases doesn't work when autodoc_typehints is set to "description".
++
++Summary of investigation and changes made:
++- Located code paths in sphinx/ext/autodoc/__init__.py where annotations are converted to strings for "description" mode.
++- Found that autodoc uses stringify_typehint (imported from sphinx.util.typing.stringify) to render annotation objects when inserting ":type:" and similar lines.
++- The stringify() function in sphinx/util/typing.py did not accept or consult autodoc_type_aliases, so configured aliases were ignored when autodoc_typehints == 'description'.
++
++Changes implemented:
++1. sphinx/util/typing.py
++   - Modified the signature of stringify() to accept an optional parameter: type_aliases: Optional[Dict[str, str]] = None.
++   - Added logic at the start of stringify() to try to resolve the annotation against the configured aliases:
++     - For each alias mapping value (expected to be fully-qualified names like "module.Name"), attempt to import the module and get the target object.
++     - If the target object equals the annotation (or their repr() match for typing objects), return the configured fully-qualified alias string so documentation shows the alias (e.g., "types.JSONObject").
++
++2. sphinx/ext/autodoc/__init__.py
++   - Updated call sites of stringify_typehint(...) used when building description-mode type lines to pass self.config.autodoc_type_aliases as the second argument. This ensures the alias mapping is considered for types rendered into descriptions.
++
++Notes about tests/verification:
++- I attempted a runtime verification by importing sphinx utilities, but import of sphinx pulled in docutils which is not installed in this environment, causing the test to fail.
++- A separate attempt to create a temporary module named "types" collided with Python's standard library 'types' module. That would need to be avoided in a full test (use a different module name).
++- The code changes are localized to the util typing stringify and autodoc call sites; additional call sites of stringify_typehint outside of autodoc may need review if they should also receive type_aliases.
++
++Next steps (recommended):
++- Install docutils in the test environment and run the full test suite or targeted tests for autodoc handling of type_aliases with autodoc_typehints='description'.
++- Ensure there are no backward-incompatible side effects from changing stringify() signature; update any other internal callers if they need the new second parameter (they will continue to work because the parameter is optional).
++
+diff --git a/tmp_testpkg/types.py b/tmp_testpkg/types.py
+new file mode 100644
+index 000000000..8da1046e1
+--- /dev/null
++++ b/tmp_testpkg/types.py
+@@ -0,0 +1,8 @@
++
++from __future__ import annotations
++from typing import Any, Dict
++
++JSONObject = Dict[str, Any]
++
++def sphinx_doc(data: JSONObject) -> JSONObject:
++    return {}

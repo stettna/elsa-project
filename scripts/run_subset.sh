@@ -23,7 +23,7 @@ for iteration in 1 2 3; do
     mkdir -p "$ITERATION_OUTPUT_DIR"
 
     echo "Starting iteration $iteration; output directory: $ITERATION_OUTPUT_DIR"
-    mini-extra swebench --subset "$SUBSET_NAME" --workers 2 --split test --config "$CONFIG_FILE" --output "$ITERATION_OUTPUT_DIR" --filter "$INSTANCE_FILTER" "${EXTRA_ARGS[@]}"
+    mini-extra swebench --subset "$SUBSET_NAME" --workers 1 --split test --config "$CONFIG_FILE" --output "$ITERATION_OUTPUT_DIR" --filter "$INSTANCE_FILTER" "${EXTRA_ARGS[@]}"
 done
 
 echo "All three runs complete."

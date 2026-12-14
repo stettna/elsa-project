@@ -1,0 +1,89 @@
+diff --git a/REFLECTION_PROMPT_PATH b/REFLECTION_PROMPT_PATH
+new file mode 100644
+index 0000000000..8b13789179
+--- /dev/null
++++ b/REFLECTION_PROMPT_PATH
+@@ -0,0 +1 @@
++
+diff --git a/django/db/models/sql/query.py b/django/db/models/sql/query.py
+index 13a6809dd8..2e438ea7cf 100644
+--- a/django/db/models/sql/query.py
++++ b/django/db/models/sql/query.py
+@@ -425,6 +425,38 @@ class Query(BaseExpression):
+         # Stash resolved aggregates now that they have been allowed to resolve
+         # against each other.
+         aggregates = {alias: self.annotations.pop(alias) for alias in aggregate_exprs}
++        # If any aggregate references an annotation that contains a Window expression,
++        # perform the aggregation on a subquery so the DB doesn't try to
++        # apply an aggregate over a window function (invalid in SQL).
++        from django.db.models.expressions import Window as _Window
++
++        def _contains_window(expr):
++            if isinstance(expr, _Window):
++                return True
++            get_src = getattr(expr, 'get_source_expressions', None)
++            if callable(get_src):
++                for sub in get_src() or []:
++                    if sub is None:
++                        continue
++                    if _contains_window(sub):
++                        return True
++            for sub in getattr(expr, 'source_expressions', []) or []:
++                if sub is None:
++                    continue
++                if _contains_window(sub):
++                    return True
++            return False
++
++        for agg in aggregates.values():
++            for ref in agg.get_refs():
++                ann = self.annotations.get(ref)
++                if ann is not None and _contains_window(ann):
++                    refs_subquery = True
++                    break
++            if refs_subquery:
++                break
++
++
+         self.set_annotation_mask(annotation_select_mask)
+         # Existing usage of aggregation can be determined by the presence of
+         # selected aggregates but also by filters against aliased aggregates.
+diff --git a/task_description.txt b/task_description.txt
+new file mode 100644
+index 0000000000..c5cdd5e565
+--- /dev/null
++++ b/task_description.txt
+@@ -0,0 +1,33 @@
++Found Window class in django/db/models/expressions.py (lines ~1697 and ~1813). This is relevant when investigating aggregates over window functions.
++Cannot use aggregate over window functions since 4.2
++Description
++	 
++		(last modified by younes-chaoui)
++	 
++After upgrading to Django 4.2, I encountered an exception when executing ORM queries that involve aggregates over Window functions. The specific error was psycopg2.errors.GroupingError: aggregate function calls cannot contain window function calls
++Dependencies :
++psycopg2 version: 2.9.3
++django version: 4.2.3
++PostgreSQL version: 13.4
++Example Code:
++queryset = queryset.annotate(
++	cumul_DJR=Coalesce(Window(Sum(DJR), order_by=F(date).asc()), 0.0)
++)
++aggregate = queryset.aggregate(
++	DJR_total=Sum(DJR),
++	cumul_DJR_total=Sum(cumul_DJR)
++)
++
++Found get_aggregation in django/db/models/sql/query.py; will add logic to force a subquery when an aggregate references an annotation that contains a Window expression to avoid aggregating over window functions.
++Patched get_aggregation behavior:
++- Added logic to detect when an aggregate references an annotation that contains a Window expression.
++- Inserted a helper function _contains_window in django/db/models/sql/query.py to recursively detect Window expressions in annotations (checks get_source_expressions() and source_expressions).
++- When such a referenced annotation is found, refs_subquery is set to True so aggregation is performed on a subquery, preventing databases from trying to aggregate over window functions (which raises PostgreSQL GroupingError).
++- I restored the original file from git to fix earlier indentation errors and re-applied the helper insertion in a correctly-indented way.
++- The modified file compiles (py_compile) without syntax/indentation errors in this environment.
++- Could not run pytest here because pytest is not installed in the environment (pytest: command not found).
++
++Files changed and staged:
++- django/db/models/sql/query.py (updated)
++- task_description.txt (this appended note)
++

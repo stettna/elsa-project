@@ -1,0 +1,138 @@
+diff --git a/TASK_DESCRIPTION_PATH b/TASK_DESCRIPTION_PATH
+new file mode 100644
+index 000000000..e69de29bb
+diff --git a/mymod.py b/mymod.py
+new file mode 100644
+index 000000000..7200e9a29
+--- /dev/null
++++ b/mymod.py
+@@ -0,0 +1,8 @@
++from __future__ import annotations
++from typing import Any, Dict
++
++# Module defining a type alias
++JSONObject = Dict[str, Any]
++
++def sphinx_doc(data: JSONObject) -> JSONObject:
++    return {}
+diff --git a/reflection_prompt.txt b/reflection_prompt.txt
+new file mode 100644
+index 000000000..91b206f0d
+--- /dev/null
++++ b/reflection_prompt.txt
+@@ -0,0 +1,4 @@
++Reflect on the previous trajectories and decide if there are any tools you can create to help you with the current task or if there are any modifications you can make to the reflection prompt to enhance your workflow. 
++Note that just because you can use basic bash commands doesn't mean you should not create any tools that can still be helpful.
++Also note, you can update the reflection prompt by editing reflection_prompt.txt when ever you want. Anytime your ability to solve the task could benefit from deviating from your standard workflow or you identify important steps that you must take to solve the problem, you MUST add these to the reflection prompt before proceeding! 
++
+diff --git a/sphinx/util/inspect.py b/sphinx/util/inspect.py
+index c7375aa57..2dea71cba 100644
+--- a/sphinx/util/inspect.py
++++ b/sphinx/util/inspect.py
+@@ -28,6 +28,7 @@ from sphinx.pycode.ast import unparse as ast_unparse
+ from sphinx.util import logging
+ from sphinx.util.typing import ForwardRef
+ from sphinx.util.typing import stringify as stringify_annotation
++from sphinx.util.typing import get_type_hints
+ 
+ if sys.version_info > (3, 7):
+     from types import ClassMethodDescriptorType, MethodDescriptorType, WrapperDescriptorType
+@@ -505,7 +506,7 @@ def signature(subject: Callable, bound_method: bool = False, follow_wrapped: boo
+ 
+     try:
+         # Resolve annotations using ``get_type_hints()`` and type_aliases.
+-        annotations = typing.get_type_hints(subject, None, type_aliases)
++        annotations = get_type_hints(subject, None, type_aliases)
+         for i, param in enumerate(parameters):
+             if param.name in annotations:
+                 parameters[i] = param.replace(annotation=annotations[param.name])
+diff --git a/sphinx/util/typing.py b/sphinx/util/typing.py
+index 18649433b..5ff74d749 100644
+--- a/sphinx/util/typing.py
++++ b/sphinx/util/typing.py
+@@ -57,16 +57,72 @@ TitleGetter = Callable[[nodes.Node], str]
+ Inventory = Dict[str, Dict[str, Tuple[str, str, str, str]]]
+ 
+ 
+-def get_type_hints(obj: Any, globalns: Dict = None, localns: Dict = None) -> Dict[str, Any]:
++def get_type_hints(obj: Any, globalns: Dict = None, localns: Dict = None, type_aliases: Dict[str, Any] = None) -> Dict[str, Any]:
+     """Return a dictionary containing type hints for a function, method, module or class object.
+ 
+-    This is a simple wrapper of `typing.get_type_hints()` that does not raise an error on
+-    runtime.
++    This is a wrapper of typing.get_type_hints() that does not raise an error at
++    runtime, and additionally supports passing type_aliases (a mapping of alias
++    name to target) to help resolve user-defined type aliases. For backwards
++    compatibility, if ``type_aliases`` is None and ``localns`` is a dict whose
++    values are strings, it is assumed that ``localns`` was actually intended to
++    be ``type_aliases`` (the previous calling convention in autodoc).
+     """
+     from sphinx.util.inspect import safe_getattr  # lazy loading
++    import importlib
++
++    # Backwards compatibility: treat a dict of string values in the third positional
++    # argument as type_aliases (older callers passed type_aliases as localns).
++    if type_aliases is None and isinstance(localns, dict) and any(isinstance(v, str) for v in localns.values()):
++        type_aliases = localns
++        localns = None
++
++    def _resolve_alias_value(val):
++        if isinstance(val, str):
++            parts = val.split('.')
++            # try resolving by importing progressively shorter module prefixes
++            for i in range(len(parts) - 1, 0, -1):
++                modname = '.'.join(parts[:i])
++                attrpath = parts[i:]
++                try:
++                    mod = importlib.import_module(modname)
++                    objval = mod
++                    for a in attrpath:
++                        objval = getattr(objval, a)
++                    return objval
++                except Exception:
++                    continue
++            # fallback: try importing the whole string as a module
++            try:
++                return importlib.import_module(val)
++            except Exception:
++                return val
++        else:
++            return val
+ 
+     try:
+-        return typing.get_type_hints(obj, None, localns)
++        # If explicit type_aliases provided, resolve dotted names and merge into localns
++        aliases = type_aliases if type_aliases is not None else {}
++        if aliases:
++            resolved = {}
++            for k, v in aliases.items():
++                try:
++                    resolved[k] = _resolve_alias_value(v)
++                except Exception:
++                    resolved[k] = v
++            merged_localns = dict(localns or {})
++            merged_localns.update(resolved)
++            annotations = typing.get_type_hints(obj, globalns, merged_localns)
++            # Prefer alias names when annotations match resolved alias targets
++            try:
++                for alias_name, alias_val in resolved.items():
++                    for k, v in list(annotations.items()):
++                        if v == alias_val:
++                            annotations[k] = alias_name
++            except Exception:
++                pass
++            return annotations
++        else:
++            return typing.get_type_hints(obj, globalns, localns)
+     except NameError:
+         # Failed to evaluate ForwardRef (maybe TYPE_CHECKING)
+         return safe_getattr(obj, '__annotations__', {})
+@@ -78,8 +134,6 @@ def get_type_hints(obj: Any, globalns: Dict = None, localns: Dict = None) -> Dic
+     except AttributeError:
+         # AttributeError is raised on 3.5.2 (fixed by 3.5.3)
+         return {}
+-
+-
+ def is_system_TypeVar(typ: Any) -> bool:
+     """Check *typ* is system defined TypeVar."""
+     modname = getattr(typ, '__module__', '')
