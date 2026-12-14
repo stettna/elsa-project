@@ -583,7 +583,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--data",
-        default="../results/averaged_instance_results.csv",
+        default="../results/average_instance_results.csv",
         help="Encoded SWE-bench results CSV.",
     )
     parser.add_argument(
@@ -603,25 +603,25 @@ def main():
     print("Dataset rows:", len(df))
     print("Observed resolution rate:", df[OUTCOME].mean())
 
-    # print("\n=== DAG A ATEs ===")
-    # ate = run_dag_a_ate(df, outdir)
-    # print(ate[["treatment", "estimate"]].to_string(index=False))
-    # print(f"\nFinished. Results are in: {outdir.resolve()}")
+    print("\n=== DAG A ATEs ===")
+    ate = run_dag_a_ate(df, outdir)
+    print(ate[["treatment", "estimate"]].to_string(index=False))
+    print(f"\nFinished. Results are in: {outdir.resolve()}")
 
-    # print("\n=== DAG A CATEs ===")
-    # cate = run_dag_a_CATE(df, outdir)
-    # print(cate[["treatment", "conditional_estimates"]].to_string(index=False))
-    # print(f"\nFinished. Results are in: {outdir.resolve()}")
+    print("\n=== DAG A CATEs ===")
+    cate = run_dag_a_CATE(df, outdir)
+    print(cate[["treatment", "conditional_estimates"]].to_string(index=False))
+    print(f"\nFinished. Results are in: {outdir.resolve()}")
     
-    print("\n=== DAG B Mediation Analysis (NDE) ===")
-    nde = run_dag_b_mediation_nde(df, outdir)
-    print(nde[["treatment", "estimate"]].to_string(index=False))
-    print(f"\nFinished. Results are in: {outdir.resolve()}")
+    # print("\n=== DAG B Mediation Analysis (NDE) ===")
+    # nde = run_dag_b_mediation_nde(df, outdir)
+    # print(nde[["treatment", "estimate"]].to_string(index=False))
+    # print(f"\nFinished. Results are in: {outdir.resolve()}")
 
-    print("\n=== DAG B Mediation Analysis (NIE) ===")
-    nie = run_dag_b_mediation_nie(df, outdir)
-    print(nie[["treatment", "estimate"]].to_string(index=False))
-    print(f"\nFinished. Results are in: {outdir.resolve()}")
+    # print("\n=== DAG B Mediation Analysis (NIE) ===")
+    # nie = run_dag_b_mediation_nie(df, outdir)
+    # print(nie[["treatment", "estimate"]].to_string(index=False))
+    # print(f"\nFinished. Results are in: {outdir.resolve()}")
 
 if __name__ == "__main__":
     main()

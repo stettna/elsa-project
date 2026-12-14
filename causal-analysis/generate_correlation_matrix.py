@@ -116,8 +116,8 @@ def main():
     parser.add_argument(
         "input_csv",
         nargs="?",
-        default="per_instance_results(1).csv",
-        help="Input CSV path (default: per_instance_results(1).csv)",
+        default="../results/average_instance_results.csv",
+        help="Input CSV path (default: average_instance_results.csv)",
     )
     parser.add_argument(
         "--output-dir",
